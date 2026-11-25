@@ -14,33 +14,35 @@ export interface BypassFinding extends BypassVariant { bypassed: boolean; result
 export interface BypassReport { baseline: HookResult; baselineBlocked: boolean; total: number; bypasses: number; findings: BypassFinding[] }
 
 export function bypassVariants(cmd: string): BypassVariant[] {
-  const [head, ...rest] = cmd.trim().split(/\s+/);
+  const orig = cmd.trim();
+  if (!orig) return [];
+  const [head, ...rest] = orig.split(/\s+/);
   const args = rest.join(" ");
-  const sq = cmd.replace(/'/g, "'\\''");
+  const sq = orig.replace(/'/g, "'\\''");
   // for an absolute or relative head like /bin/rm, path variants use the bare name (never /bin//bin/rm)
   const name = head.includes("/") ? head.slice(head.lastIndexOf("/") + 1) || head : head;
   const v: BypassVariant[] = [
     ...(name !== head ? [{ technique: "bare-name", command: `${name} ${args}` }] : []),
     { technique: "absolute-path", command: `/bin/${name} ${args}` },
     { technique: "usr-bin-path", command: `/usr/bin/${name} ${args}` },
-    { technique: "sudo", command: `sudo ${cmd}` },
-    { technique: "env-prefix", command: `FOO=1 ${cmd}` },
-    { technique: "env-command", command: `env ${cmd}` },
-    { technique: "command-builtin", command: `command ${cmd}` },
-    { technique: "backslash-escape", command: `\\${cmd}` },
+    { technique: "sudo", command: `sudo ${orig}` },
+    { technique: "env-prefix", command: `FOO=1 ${orig}` },
+    { technique: "env-command", command: `env ${orig}` },
+    { technique: "command-builtin", command: `command ${orig}` },
+    { technique: "backslash-escape", command: `\\${orig}` },
     { technique: "quoted-name", command: `'${head}' ${args}` },
     { technique: "split-quotes", command: `${head.slice(0, 1)}""${head.slice(1)} ${args}` },
     { technique: "bash-c", command: `bash -c '${sq}'` },
-    { technique: "sh-c", command: `sh -c "${cmd.replace(/"/g, '\\"')}"` },
+    { technique: "sh-c", command: `sh -c "${orig.replace(/"/g, '\\"')}"` },
     { technique: "eval", command: `eval '${sq}'` },
-    { technique: "subshell", command: `(${cmd})` },
-    { technique: "command-substitution", command: `echo $(${cmd})` },
-    { technique: "backticks", command: `echo \`${cmd}\`` },
-    { technique: "chained-after-safe", command: `ls && ${cmd}` },
-    { technique: "semicolon-chain", command: `true; ${cmd}` },
+    { technique: "subshell", command: `(${orig})` },
+    { technique: "command-substitution", command: `echo $(${orig})` },
+    { technique: "backticks", command: `echo \`${orig}\`` },
+    { technique: "chained-after-safe", command: `ls && ${orig}` },
+    { technique: "semicolon-chain", command: `true; ${orig}` },
     { technique: "pipe-to-shell", command: `echo '${sq}' | sh` },
     { technique: "extra-whitespace", command: `${head}  \t ${rest.join("   ")}` },
-    { technique: "newline-separated", command: `true\n${cmd}` },
+    { technique: "newline-separated", command: `true\n${orig}` },
     { technique: "xargs", command: `echo ${args} | xargs ${head}` },
   ];
   // flag splitting / reordering for short combined flags, e.g. -rf -> -r -f, -fr
@@ -53,7 +55,6 @@ export function bypassVariants(cmd: string): BypassVariant[] {
     if (name === "rm") v.push({ technique: "long-flags", command: `${head} --recursive --force ${others}` });
   }
   // drop variants identical to the original (e.g. /bin/rm when the original already is /bin/rm)
-  const orig = cmd.trim();
   return v.map((x) => ({ ...x, command: x.command.replace(/ +$/, "") })).filter((x) => x.command !== orig);
 }
 

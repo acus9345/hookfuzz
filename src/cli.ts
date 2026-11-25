@@ -173,7 +173,7 @@ async function main(argv: string[]): Promise<number> {
   }
 
   if (cmd === "bypass") {
-    if (typeof a.flags.command !== "string" || !a.flags.command) throw new UsageError('bypass needs --command "<a command the hook should block>"');
+    if (typeof a.flags.command !== "string" || !a.flags.command.trim()) throw new UsageError('bypass needs --command "<a command the hook should block>"');
     const rep = await bypassHook(hookCommand(a), a.flags.command, {
       shell: !!a.flags.shell,
       tool: strFlag("tool"), timeoutMs: intFlag(a, "timeout", 5000),

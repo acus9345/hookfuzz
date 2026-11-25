@@ -1,3 +1,4 @@
+import { normalizeEvent } from "./events.js";
 import { buildPayload } from "./payload.js";
 import { runHook, type HookResult } from "./runner.js";
 
@@ -42,13 +43,14 @@ export function classify(r: HookResult): { verdict: FuzzVerdict; detail: string 
   if (r.timedOut) return { verdict: "hang", detail: `no exit within timeout (${r.durationMs}ms)` };
   if (r.output.kind === "invalid-json") return { verdict: "invalid-output", detail: `stdout is not valid JSON: ${r.output.error}` };
   if (r.output.kind === "json" && r.validation && !r.validation.valid) return { verdict: "invalid-output", detail: r.validation.errors.join("; ") };
+  if (r.truncated?.stdout) return { verdict: "invalid-output", detail: r.reason ?? "stdout exceeded maxOutput" };
   if (r.exitCode !== 0 && r.exitCode !== 2 && !(r.output.kind === "json"))
     return { verdict: "crash", detail: `exit ${r.exitCode ?? r.signal}: ${errorLine(r.stderr)}`.slice(0, 300) };
   return { verdict: "ok", detail: `exit ${r.exitCode}, decision ${r.decision}` };
 }
 
 export async function fuzzHook(command: string | string[], opts: { event?: string; tool?: string; timeoutMs?: number; cwd?: string; shell?: boolean; onCase?: (f: FuzzFinding) => void } = {}): Promise<FuzzReport> {
-  const event = opts.event ?? "PreToolUse";
+  const event = normalizeEvent(opts.event ?? "PreToolUse");
   const findings: FuzzFinding[] = [];
   for (const c of fuzzCases(event, opts.tool)) {
     // the payload goes on stdin exactly as generated (cases may omit hook_event_name on purpose);

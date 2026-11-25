@@ -33,10 +33,10 @@ export function validateOutput(event: string, out: Record<string, unknown>): Val
     const got = Array.isArray(v) ? "array" : v === null ? "null" : typeof v;
     if (got !== want) errors.push(`"${k}" must be ${want}, got ${got}`);
   }
-  if (typeof out.decision === "string" && out.decision !== "block") {
+  if (typeof out.decision === "string") {
     if (event === "PreToolUse" && ["approve", "block"].includes(out.decision))
       warnings.push(`top-level decision "${out.decision}" is deprecated for PreToolUse; use hookSpecificOutput.permissionDecision`);
-    else errors.push(`"decision" only accepts "block", got "${out.decision}"`);
+    else if (out.decision !== "block") errors.push(`"decision" only accepts "block", got "${out.decision}"`);
   }
   const hso = out.hookSpecificOutput as Record<string, unknown> | undefined;
   if (hso && typeof hso === "object" && !Array.isArray(hso)) {
@@ -48,11 +48,14 @@ export function validateOutput(event: string, out: Record<string, unknown>): Val
       const pd = hso.permissionDecision;
       if (pd !== undefined && !PERMISSION_DECISIONS.includes(pd as string)) errors.push(`permissionDecision must be one of ${PERMISSION_DECISIONS.join("/")}`);
       if (hso.permissionDecisionReason !== undefined && typeof hso.permissionDecisionReason !== "string") errors.push("permissionDecisionReason must be string");
-      if (hso.updatedInput !== undefined && (typeof hso.updatedInput !== "object" || hso.updatedInput === null)) errors.push("updatedInput must be object");
+      if (hso.updatedInput !== undefined && (typeof hso.updatedInput !== "object" || hso.updatedInput === null || Array.isArray(hso.updatedInput))) errors.push("updatedInput must be object");
     }
     if (event === "PermissionRequest" && hso.decision !== undefined) {
       const d = hso.decision as Record<string, unknown>;
-      if (typeof d !== "object" || !d || !["allow", "deny"].includes(d.behavior as string)) errors.push("decision.behavior must be allow or deny");
+      if (typeof d !== "object" || !d || Array.isArray(d) || !["allow", "deny"].includes(d.behavior as string)) errors.push("decision.behavior must be allow or deny");
+    }
+    if ((event === "Elicitation" || event === "ElicitationResult") && hso.action !== undefined) {
+      if (!["accept", "decline", "cancel"].includes(hso.action as string)) errors.push("hookSpecificOutput.action must be accept, decline, or cancel");
     }
   }
   for (const k of ["systemMessage"]) if (typeof out[k] === "string" && (out[k] as string).length > 10000) warnings.push(`${k} exceeds 10,000 chars`);

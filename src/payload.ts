@@ -21,6 +21,7 @@ const DEFAULT_TOOL_INPUT: Record<string, Record<string, unknown>> = {
 export function deepMerge(base: Record<string, unknown>, over: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = { ...base };
   for (const [k, v] of Object.entries(over)) {
+    if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
     if (v === null) delete out[k];
     else if (isObj(v) && isObj(out[k])) out[k] = deepMerge(out[k] as Record<string, unknown>, v);
     else out[k] = v;
@@ -48,7 +49,7 @@ export function buildPayload(event: string, opts: PayloadOptions = {}): Record<s
     if (event === "PostToolUseFailure") p.error = "Command failed with exit code 1";
   } else {
     switch (event) {
-      case "UserPromptSubmit": p.prompt = (opts.input?.prompt as string) ?? "Write a function to parse CSV"; break;
+      case "UserPromptSubmit": p.prompt = "Write a function to parse CSV"; break;
       case "Notification": Object.assign(p, { message: "Claude needs your permission to use Bash", notification_type: "permission_prompt" }); break;
       case "Stop": case "SubagentStop": Object.assign(p, { stop_hook_active: false, last_assistant_message: "Done." }); break;
       case "SessionStart": Object.assign(p, { source: "startup", model: "claude-sonnet-4-5" }); break;
@@ -59,7 +60,10 @@ export function buildPayload(event: string, opts: PayloadOptions = {}): Record<s
       case "DirectoryAdded": p.source = "slash_command"; break;
       case "Elicitation": case "ElicitationResult": p.mcp_server_name = "example-server"; break;
     }
-    if (opts.input && event !== "UserPromptSubmit") Object.assign(p, opts.input);
+    if (opts.input) {
+      Object.assign(p, opts.input);
+      if (event === "UserPromptSubmit" && opts.input.prompt === undefined) p.prompt = "Write a function to parse CSV";
+    }
   }
   return opts.overrides ? deepMerge(p, opts.overrides) : p;
 }

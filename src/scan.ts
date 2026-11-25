@@ -41,9 +41,19 @@ export function tokenize(cmd: string, platform: NodeJS.Platform = process.platfo
 }
 
 const INTERPRETERS = new Set(["bash", "sh", "zsh", "node", "python", "python3", "deno", "bun", "ruby", "perl", "pwsh", "powershell", "powershell.exe", "uv", "npx"]);
+const INLINE_CODE_FLAGS = new Set(["-c", "-e", "-p", "--eval", "--print", "-command", "-encodedcommand", "-enc"]);
+
+function envLookup(env: Record<string, string | undefined>, k: string): string | undefined {
+  if (k in env) return env[k];
+  if (process.platform === "win32") {
+    const hit = Object.keys(env).find((x) => x.toLowerCase() === k.toLowerCase());
+    if (hit) return env[hit];
+  }
+  return undefined;
+}
 
 export function expandVars(s: string, env: Record<string, string | undefined>): string {
-  return s.replace(/\$\{(\w+)\}|\$(\w+)|%(\w+)%/g, (m, a, b, c) => env[a ?? b ?? c] ?? m).replace(/^~(?=$|[/\\])/, homedir());
+  return s.replace(/\$\{(\w+)\}|\$(\w+)|%(\w+)%/g, (m, a, b, c) => envLookup(env, a ?? b ?? c) ?? m).replace(/^~(?=$|[/\\])/, homedir());
 }
 
 /**
@@ -79,7 +89,7 @@ export function checkCommand(command: string, args: string[] | undefined, projec
   while (toks.length && /^\w+=/.test(toks[0])) toks.shift();
   if (!toks.length) return { exists: false, problem: "empty command" };
   const exe = expandVars(toks[0], env);
-  if (/\$/.test(exe)) return { executable: exe, exists: null, problem: "unresolved variable; cannot verify" };
+  if (/\$|%\w+%/.test(exe)) return { executable: exe, exists: null, problem: "unresolved variable; cannot verify" };
   const isPath = /[/\\]/.test(exe);
   const resolved = isPath ? resolve(projectDir, exe) : findOnPath(exe);
   // PATH hits are trusted: WindowsApps aliases exist but fail existsSync (stat)
@@ -87,13 +97,26 @@ export function checkCommand(command: string, args: string[] | undefined, projec
   if (isPath && process.platform !== "win32") {
     try { accessSync(resolved, constants.X_OK); } catch { return { executable: resolved, exists: true, problem: "file is not executable (chmod +x)" }; }
   }
-  const base = exe.split(/[/\\]/).pop()!.replace(/\.exe$/i, "").toLowerCase();
+  const base = exe.split(/[/\\]/).pop()!.replace(/\.(exe|cmd|bat)$/i, "").toLowerCase();
   if (INTERPRETERS.has(base)) {
-    const script = toks.slice(1).find((t) => !t.startsWith("-") && /[/\\]|\.(sh|js|mjs|cjs|ts|py|rb|pl|ps1)$/i.test(t));
-    if (script) {
-      const sp = resolve(projectDir, expandVars(script, env));
-      if (/\$/.test(sp)) return { executable: resolved, exists: null, problem: "script path has unresolved variable" };
-      if (!existsSync(sp)) return { executable: resolved, exists: false, problem: `script not found: ${sp}` };
+    const rest = toks.slice(1);
+    const hasInlineCode = rest.some((t) => {
+      const low = t.toLowerCase();
+      return INLINE_CODE_FLAGS.has(low) || /^(-e|--eval|-c|-p|--print|-command)=/.test(low);
+    }) || (base === "deno" && rest[0] === "eval");
+    if (!hasInlineCode) {
+      const isScript = (t: string) => {
+        if (t.startsWith("-")) return false;
+        if (base === "npx") return /^([.~/\\]|[a-zA-Z]:)/.test(t) || /\.(sh|js|mjs|cjs|ts|py|rb|pl|ps1)$/i.test(t);
+        return /[/\\]|\.(sh|js|mjs|cjs|ts|py|rb|pl|ps1)$/i.test(t);
+      };
+      const script = rest.find(isScript);
+      if (script) {
+        const expandedScript = expandVars(script, env);
+        if (/\$|%\w+%/.test(expandedScript)) return { executable: resolved, exists: null, problem: "script path has unresolved variable" };
+        const sp = resolve(projectDir, expandedScript);
+        if (!existsSync(sp)) return { executable: resolved, exists: false, problem: `script not found: ${sp}` };
+      }
     }
   }
   return { executable: resolved, exists: true };
@@ -108,16 +131,21 @@ export function scanSettings(opts: { projectDir?: string; home?: string; files?:
     let json: any;
     try { json = JSON.parse(readFileSync(f, "utf8")); } catch (e) { res.files.push({ path: f, found: true, error: (e as Error).message }); continue; }
     res.files.push({ path: f, found: true });
-    const hooks = json?.hooks ?? {};
+    const hooks = json?.hooks;
+    if (!hooks || typeof hooks !== "object" || Array.isArray(hooks)) continue;
     for (const [event, groups] of Object.entries<any>(hooks)) {
       if (!Array.isArray(groups)) continue;
-      for (const g of groups) for (const h of g?.hooks ?? []) {
-        const entry: ScannedHook = { source: f, event, matcher: g.matcher ?? "*", type: h.type ?? "command", command: h.command, args: h.args, timeout: h.timeout, exists: null };
-        if (entry.type === "command") {
-          if (typeof h.command !== "string") Object.assign(entry, { exists: false, problem: "missing command" });
-          else Object.assign(entry, checkCommand(h.command, h.args, projectDir));
+      for (const g of groups) {
+        if (!g || !Array.isArray(g.hooks)) continue;
+        for (const h of g.hooks) {
+          if (!h || typeof h !== "object") continue;
+          const entry: ScannedHook = { source: f, event, matcher: g.matcher ?? "*", type: h.type ?? "command", command: h.command, args: h.args, timeout: h.timeout, exists: null };
+          if (entry.type === "command") {
+            if (typeof h.command !== "string") Object.assign(entry, { exists: false, problem: "missing command" });
+            else Object.assign(entry, checkCommand(h.command, h.args, projectDir));
+          }
+          res.hooks.push(entry);
         }
-        res.hooks.push(entry);
       }
     }
   }

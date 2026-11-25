@@ -69,6 +69,19 @@ export function escapeCmdShimPath(p: string): string {
   const drive = /^[a-zA-Z]:/.exec(p)?.[0] ?? "";
   return drive + p.slice(drive.length).replace(CMD_META, "^$1");
 }
+/**
+ * Quote an executable path for cmd.exe (`shell: true`). Unlike `.cmd`/`.bat` shims, `.exe` binaries
+ * fail in cmd.exe if spaces are caret-escaped instead of quoted. Any `%` is kept outside quotes
+ * and caret-escaped so cmd.exe cannot expand `%VAR%`.
+ */
+export function quoteCmdExePath(p: string): string {
+  if (p === "") return '""';
+  const drive = /^[a-zA-Z]:/.exec(p)?.[0] ?? "";
+  const rest = p.slice(drive.length);
+  if (!/[\s()\][%!^"`<>&|;,*?]/.test(rest) && !rest.includes(":")) return p;
+  if (!p.includes("%")) return `"${p}"`;
+  return p.split("%").map((seg) => (seg ? `"${seg}"` : "")).join("^%");
+}
 
 const isBatch = (p: string) => /\.(cmd|bat)$/i.test(p);
 const envGet = (env: Record<string, string | undefined>, k: string) => env[Object.keys(env).find((x) => x.toLowerCase() === k.toLowerCase()) ?? k];
@@ -116,13 +129,15 @@ export function spawnSpec(command: string | string[], opts: Pick<RunOptions, "sh
   const [c0 = "", ...rest] = command;
   if (opts.shell) {
     if (!isWin) return { file: command.map(quotePosixArg).join(" "), args: [], shell: true };
-    // exec form forced through cmd.exe (--shell): escape like the shim path so %VAR% stays literal
+    // exec form forced through cmd.exe (--shell): .cmd/.bat shims need caret-escaped paths (and
+    // double-escaped args), while .exe binaries need quotes around paths with spaces/metachars
     const shim = batch(c0);
-    return { file: [escapeCmdShimPath(c0), ...rest.map((x) => quoteCmdArg(x, shim))].join(" "), args: [], shell: true };
+    const exe = shim ? escapeCmdShimPath(isBatch(c0) ? c0.replace(/\//g, "\\") : c0) : quoteCmdExePath(c0);
+    return { file: [exe, ...rest.map((x) => quoteCmdArg(x, shim))].join(" "), args: [], shell: true };
   }
   if (isWin) {
     // .cmd/.bat shims can't be spawned without a shell on Windows; a bare `npx` is resolved to npx.cmd first
-    const shimPath = isBatch(c0) ? c0 : (() => { const r = resolveWindowsCommand(c0, env, cwd); return r && isBatch(r) ? r : undefined; })();
+    const shimPath = isBatch(c0) ? c0.replace(/\//g, "\\") : (() => { const r = resolveWindowsCommand(c0, env, cwd); return r && isBatch(r) ? r : undefined; })();
     if (shimPath) return { file: [escapeCmdShimPath(shimPath), ...rest.map(quoteCmdShimArg)].join(" "), args: [], shell: true };
   }
   return { file: c0, args: rest, shell: false };
@@ -170,19 +185,27 @@ export function runHook(command: string | string[], payload: Record<string, unkn
     const t0 = performance.now();
     let stdout = ""; let stderr = ""; let timedOut = false; let spawnError: string | undefined; let done = false;
     const cut = { stdout: false, stderr: false };
-    const child = spawn(file, args, {
-      shell: useShell, cwd: opts.cwd, env: mergeEnv({ ...process.env, CLAUDE_PROJECT_DIR: opts.cwd ?? process.cwd() }, opts.env) as NodeJS.ProcessEnv,
-      detached: !isWin, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
-    });
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(file, args, {
+        shell: useShell, cwd: opts.cwd, env: mergeEnv({ ...process.env, CLAUDE_PROJECT_DIR: opts.cwd ?? process.cwd() }, opts.env) as NodeJS.ProcessEnv,
+        detached: !isWin, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
+      });
+    } catch (e) {
+      spawnError = (e as Error).message;
+      const durationMs = Math.round((performance.now() - t0) * 10) / 10;
+      resolve(interpret({ event, command, exitCode: null, signal: null, stdout, stderr, durationMs, timedOut, spawnError }));
+      return;
+    }
     if (child.pid) ACTIVE.add(child.pid);
     const timer = setTimeout(() => { timedOut = true; killTree(child.pid); }, timeoutMs);
     // keep reading past the cap (so the hook never blocks on a full pipe) but drop the excess
-    child.stdout.setEncoding("utf8").on("data", (d: string) => { if (stdout.length + d.length <= maxOutput) stdout += d; else { stdout += d.slice(0, Math.max(0, maxOutput - stdout.length)); cut.stdout = true; } });
-    child.stderr.setEncoding("utf8").on("data", (d: string) => { if (stderr.length + d.length <= maxOutput) stderr += d; else { stderr += d.slice(0, Math.max(0, maxOutput - stderr.length)); cut.stderr = true; } });
-    child.stdin.on("error", () => { /* hook closed stdin early (EPIPE) */ });
+    child.stdout?.setEncoding("utf8").on("data", (d: string) => { if (stdout.length + d.length <= maxOutput) stdout += d; else { stdout += d.slice(0, Math.max(0, maxOutput - stdout.length)); cut.stdout = true; } });
+    child.stderr?.setEncoding("utf8").on("data", (d: string) => { if (stderr.length + d.length <= maxOutput) stderr += d; else { stderr += d.slice(0, Math.max(0, maxOutput - stderr.length)); cut.stderr = true; } });
+    child.stdin?.on("error", () => { /* hook closed stdin early (EPIPE) */ });
     child.on("error", (e) => { spawnError = e.message; finish(null, null); });
     child.on("close", (code, sig) => finish(code, sig));
-    child.stdin.end(stdin);
+    child.stdin?.end(stdin);
     function finish(code: number | null, sig: NodeJS.Signals | null) {
       if (done) return; done = true; clearTimeout(timer);
       if (child.pid) ACTIVE.delete(child.pid);

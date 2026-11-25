@@ -45,11 +45,11 @@ export function validateSpec(spec: unknown): asserts spec is Spec {
   const posInt = (v: unknown, where: string) => {
     if (v !== undefined && !(typeof v === "number" && Number.isInteger(v) && v > 0)) throw new Error(`${where} must be a positive integer (ms), got ${JSON.stringify(v)}`);
   };
-  const cmdOk = (v: unknown) => v === undefined || (typeof v === "string" && v.trim() !== "") || (Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === "string"));
+  const cmdOk = (v: unknown) => v === undefined || (typeof v === "string" && v.trim() !== "") || (Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === "string") && v[0].trim() !== "");
   if (!cmdOk(s.command)) throw new Error("spec.command must be a non-empty string or array of strings");
   posInt(s.timeout, "spec.timeout");
   s.cases.forEach((c, i) => {
-    if (!c || typeof c.event !== "string") throw new Error(`cases[${i}].event is required`);
+    if (!c || typeof c.event !== "string" || c.event.trim() === "") throw new Error(`cases[${i}].event is required`);
     if (!cmdOk(c.command)) throw new Error(`cases[${i}].command must be a non-empty string or array of strings`);
     if (!c.command && !s.command) throw new Error(`cases[${i}] has no command and spec has no default command`);
     posInt(c.timeout, `cases[${i}].timeout`);
@@ -63,7 +63,7 @@ export function validateSpec(spec: unknown): asserts spec is Spec {
 }
 
 export function matchText(actual: string, pattern: string): boolean {
-  const m = /^\/(.*)\/([a-z]*)$/s.exec(pattern);
+  const m = /^\/(.*)\/([dgimsuvy]*)$/s.exec(pattern);
   return m ? new RegExp(m[1], m[2]).test(actual) : actual.includes(pattern);
 }
 
