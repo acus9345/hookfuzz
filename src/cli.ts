@@ -42,6 +42,8 @@ Hook command: a single argument after -- is run through the shell (like Claude C
 /** Default spec files, in order. */
 const SPEC_FILES = ["hookfuzz.yml", "hookfuzz.yaml", "hookfuzz.json"];
 
+const BOOL_FLAGS = new Set(["json", "help", "version", "shell"]);
+
 interface Args { _: string[]; rest: string[]; flags: Record<string, string | boolean> }
 export function parseArgs(argv: string[]): Args {
   const a: Args = { _: [], rest: [], flags: {} };
@@ -52,8 +54,11 @@ export function parseArgs(argv: string[]): Args {
     const t = head[i];
     if (t.startsWith("--")) {
       const [k, v] = t.slice(2).split(/=(.*)/s, 2);
-      if (v !== undefined) a.flags[k] = v;
-      else if (["json", "help", "version", "shell"].includes(k)) a.flags[k] = true;
+      if (BOOL_FLAGS.has(k)) {
+        if (v === undefined || v === "true") a.flags[k] = true;
+        else if (v === "false") a.flags[k] = false;
+        else throw new UsageError(`--${k} is a boolean flag (got ${JSON.stringify(v)})`);
+      } else if (v !== undefined) a.flags[k] = v;
       else a.flags[k] = head[++i] ?? "";
     } else if (t === "-h") a.flags.help = true;
     else a._.push(t);
@@ -74,7 +79,7 @@ function jsonFlag(v: string | boolean | undefined, name: string): Record<string,
   return parsed as Record<string, unknown>;
 }
 function hookCommand(a: Args): string | string[] {
-  if (!a.rest.length || a.rest[0] === "") throw new UsageError("missing hook command after --  (e.g. hookfuzz run PreToolUse -- node hook.mjs)");
+  if (!a.rest.length || !a.rest[0].trim()) throw new UsageError("missing hook command after --  (e.g. hookfuzz run PreToolUse -- node hook.mjs)");
   return a.rest.length === 1 ? a.rest[0] : a.rest;
 }
 /** Thrown for bad invocations; the CLI prints it with a usage hint and exits 2. */
@@ -127,7 +132,13 @@ async function main(argv: string[]): Promise<number> {
   if (a.flags.version) { console.log(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version); return 0; }
   if (!cmd || a.flags.help || cmd === "help") { (cmd || a.flags.help ? console.log : console.error)(HELP); return cmd || a.flags.help ? 0 : 2; }
   const json = !!a.flags.json;
+  const badShort = a._.find((t) => t.startsWith("-") && t.length > 1);
+  if (badShort) throw new UsageError(`unknown option ${badShort}`);
   checkFlags(cmd, a);
+  const maxPositional: Record<string, number> = { events: 1, scan: 1, fuzz: 1, bypass: 1, test: 2, run: 2, payload: 2 };
+  if (cmd in maxPositional && a._.length > maxPositional[cmd]) {
+    throw new UsageError(`unexpected argument ${JSON.stringify(a._[maxPositional[cmd]])} for "${cmd}"`);
+  }
   const strFlag = (k: string): string | undefined => {
     const v = a.flags[k];
     if (v === undefined) return undefined;
@@ -197,7 +208,7 @@ async function main(argv: string[]): Promise<number> {
     console.log("");
     for (const h of res.hooks) {
       const mark = h.exists === false ? red("MISSING") : h.exists === null ? yellow("?      ") : h.problem ? yellow("WARN   ") : green("ok     ");
-      const what = h.type === "command" ? [h.command, ...(h.args ?? [])].join(" ") : `(${h.type})`;
+      const what = h.type === "command" ? [h.command, ...(Array.isArray(h.args) ? h.args : [])].join(" ") : `(${h.type})`;
       console.log(`${mark} ${h.event}[${h.matcher}] ${what}${h.problem ? dim("  - " + h.problem) : ""}`);
     }
     const missing = res.hooks.filter((h) => h.exists === false).length;

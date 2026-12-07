@@ -43,9 +43,16 @@ export function tokenize(cmd: string, platform: NodeJS.Platform = process.platfo
 const INTERPRETERS = new Set(["bash", "sh", "zsh", "node", "python", "python3", "deno", "bun", "ruby", "perl", "pwsh", "powershell", "powershell.exe", "uv", "npx"]);
 const INLINE_CODE_FLAGS = new Set(["-c", "-e", "-p", "--eval", "--print", "-command", "-encodedcommand", "-enc"]);
 
-function envLookup(env: Record<string, string | undefined>, k: string): string | undefined {
+const BUNDLED_INLINE_RE: Record<string, RegExp> = {
+  bash: /^-[a-z]*c[a-z]*$/, sh: /^-[a-z]*c[a-z]*$/, zsh: /^-[a-z]*c[a-z]*$/,
+  python: /^-[a-z]*c[a-z]*$/, python3: /^-[a-z]*c[a-z]*$/,
+  node: /^-[a-z]*[ep][a-z]*$/,
+  ruby: /^-[a-z]*e[a-z]*$/, perl: /^-[a-z]*e[a-z]*$/,
+};
+
+function envLookup(env: Record<string, string | undefined>, k: string, win = process.platform === "win32"): string | undefined {
   if (k in env) return env[k];
-  if (process.platform === "win32") {
+  if (win) {
     const hit = Object.keys(env).find((x) => x.toLowerCase() === k.toLowerCase());
     if (hit) return env[hit];
   }
@@ -66,16 +73,46 @@ export function findOnPath(name: string, env: Record<string, string | undefined>
   const win = platform === "win32";
   // the files live on this machine, so join natively; only the PATH list syntax follows `platform`
   const delimiter = win ? ";" : ":";
-  const pathVar = win ? (env.PATH ?? env.Path ?? env.path ?? "") : (env.PATH ?? "");
-  const pathext = (env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean);
+  const pathVar = envLookup(env, "PATH", win) ?? "";
+  const pathext = (envLookup(env, "PATHEXT", win) ?? ".COM;.EXE;.BAT;.CMD").split(";").map((e) => e.trim()).filter(Boolean);
   const hasExt = pathext.some((e) => name.toLowerCase().endsWith(e.toLowerCase()));
   const exts = win ? (hasExt ? ["", ...pathext] : [...pathext, ...pathext.map((e) => e.toLowerCase())]) : [""];
   for (const dir of pathVar.split(delimiter)) {
-    if (!dir) continue;
+    const cleanDir = dir.trim().replace(/^"(.*)"$/, "$1");
+    if (!cleanDir) continue;
     for (const e of exts) {
-      const p = join(dir.replace(/^"|"$/g, ""), name + e);
-      try { if (statSync(p).isFile()) return p; } catch { /* maybe an execution alias */ }
+      const p = join(cleanDir, name + e);
+      try {
+        if (statSync(p).isFile()) {
+          if (!win && process.platform !== "win32") {
+            try { accessSync(p, constants.X_OK); } catch { continue; }
+          }
+          return p;
+        }
+      } catch { /* maybe an execution alias */ }
       if (win) { try { const l = lstatSync(p); if (!l.isDirectory()) return p; } catch { /* next */ } }
+    }
+  }
+  return undefined;
+}
+
+function isExistingFile(p: string): boolean {
+  try { return statSync(p).isFile(); } catch { /* maybe a WindowsApps reparse point */ }
+  if (process.platform === "win32") {
+    try { return !lstatSync(p).isDirectory(); } catch { /* missing */ }
+  }
+  return false;
+}
+
+function resolvePathExecutable(rawPath: string): string | undefined {
+  if (isExistingFile(rawPath)) return rawPath;
+  if (process.platform === "win32") {
+    const pathext = (envLookup(process.env, "PATHEXT", true) ?? ".COM;.EXE;.BAT;.CMD").split(";").map((e) => e.trim()).filter(Boolean);
+    if (!pathext.some((e) => rawPath.toLowerCase().endsWith(e.toLowerCase()))) {
+      for (const e of pathext) {
+        if (isExistingFile(rawPath + e)) return rawPath + e;
+        if (isExistingFile(rawPath + e.toLowerCase())) return rawPath + e.toLowerCase();
+      }
     }
   }
   return undefined;
@@ -83,6 +120,9 @@ export function findOnPath(name: string, env: Record<string, string | undefined>
 
 /** Determine whether a hook's command (and its script argument, for interpreters) exists. */
 export function checkCommand(command: string, args: string[] | undefined, projectDir: string): Pick<ScannedHook, "executable" | "exists" | "problem"> {
+  if (args !== undefined && (!Array.isArray(args) || !args.every((x) => typeof x === "string"))) {
+    return { exists: false, problem: "invalid args (must be array of strings)" };
+  }
   const env = { ...process.env, CLAUDE_PROJECT_DIR: projectDir } as Record<string, string | undefined>;
   const toks = args ? [command, ...args] : tokenize(command);
   // skip leading VAR=value assignments
@@ -91,18 +131,25 @@ export function checkCommand(command: string, args: string[] | undefined, projec
   const exe = expandVars(toks[0], env);
   if (/\$|%\w+%/.test(exe)) return { executable: exe, exists: null, problem: "unresolved variable; cannot verify" };
   const isPath = /[/\\]/.test(exe);
-  const resolved = isPath ? resolve(projectDir, exe) : findOnPath(exe);
+  const candidate = isPath ? resolve(projectDir, exe) : findOnPath(exe);
+  const resolved = isPath && candidate ? resolvePathExecutable(candidate) : candidate;
   // PATH hits are trusted: WindowsApps aliases exist but fail existsSync (stat)
-  if (!resolved || (isPath && !existsSync(resolved))) return { executable: exe, exists: false, problem: isPath ? `file not found: ${resolved}` : `not on PATH: ${exe}` };
+  if (!resolved) {
+    if (isPath && candidate && existsSync(candidate)) {
+      try { if (statSync(candidate).isDirectory()) return { executable: candidate, exists: false, problem: `path is a directory: ${candidate}` }; } catch { /* ignore */ }
+    }
+    return { executable: exe, exists: false, problem: isPath ? `file not found: ${candidate}` : `not on PATH: ${exe}` };
+  }
   if (isPath && process.platform !== "win32") {
     try { accessSync(resolved, constants.X_OK); } catch { return { executable: resolved, exists: true, problem: "file is not executable (chmod +x)" }; }
   }
   const base = exe.split(/[/\\]/).pop()!.replace(/\.(exe|cmd|bat)$/i, "").toLowerCase();
   if (INTERPRETERS.has(base)) {
     const rest = toks.slice(1);
+    const bundledRe = BUNDLED_INLINE_RE[base];
     const hasInlineCode = rest.some((t) => {
       const low = t.toLowerCase();
-      return INLINE_CODE_FLAGS.has(low) || /^(-e|--eval|-c|-p|--print|-command)=/.test(low);
+      return INLINE_CODE_FLAGS.has(low) || /^(-e|--eval|-c|-p|--print|-command)=/.test(low) || (bundledRe?.test(low) ?? false);
     }) || (base === "deno" && rest[0] === "eval");
     if (!hasInlineCode) {
       const isScript = (t: string) => {

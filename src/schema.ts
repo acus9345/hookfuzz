@@ -28,7 +28,7 @@ export function validateOutput(event: string, out: Record<string, unknown>): Val
   const errors: string[] = [];
   const warnings: string[] = [];
   for (const [k, v] of Object.entries(out)) {
-    const want = UNIVERSAL[k];
+    const want = Object.hasOwn(UNIVERSAL, k) ? UNIVERSAL[k] : undefined;
     if (!want) { warnings.push(`unknown top-level field "${k}"`); continue; }
     const got = Array.isArray(v) ? "array" : v === null ? "null" : typeof v;
     if (got !== want) errors.push(`"${k}" must be ${want}, got ${got}`);
@@ -53,6 +53,7 @@ export function validateOutput(event: string, out: Record<string, unknown>): Val
     if (event === "PermissionRequest" && hso.decision !== undefined) {
       const d = hso.decision as Record<string, unknown>;
       if (typeof d !== "object" || !d || Array.isArray(d) || !["allow", "deny"].includes(d.behavior as string)) errors.push("decision.behavior must be allow or deny");
+      else if (d.message !== undefined && typeof d.message !== "string") errors.push("decision.message must be string");
     }
     if ((event === "Elicitation" || event === "ElicitationResult") && hso.action !== undefined) {
       if (!["accept", "decline", "cancel"].includes(hso.action as string)) errors.push("hookSpecificOutput.action must be accept, decline, or cancel");

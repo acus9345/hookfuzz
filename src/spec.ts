@@ -39,25 +39,44 @@ export function loadSpec(file: string): { spec: Spec; baseDir: string } {
 }
 
 export function validateSpec(spec: unknown): asserts spec is Spec {
-  if (!spec || typeof spec !== "object") throw new Error("spec must be an object");
+  if (!spec || typeof spec !== "object" || Array.isArray(spec)) throw new Error("spec must be an object");
   const s = spec as Spec;
   if (!Array.isArray(s.cases) || s.cases.length === 0) throw new Error("spec.cases must be a non-empty array");
+  const isPlainObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
   const posInt = (v: unknown, where: string) => {
     if (v !== undefined && !(typeof v === "number" && Number.isInteger(v) && v > 0)) throw new Error(`${where} must be a positive integer (ms), got ${JSON.stringify(v)}`);
   };
   const cmdOk = (v: unknown) => v === undefined || (typeof v === "string" && v.trim() !== "") || (Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === "string") && v[0].trim() !== "");
   if (!cmdOk(s.command)) throw new Error("spec.command must be a non-empty string or array of strings");
   posInt(s.timeout, "spec.timeout");
+  if (s.env !== undefined && !isPlainObj(s.env)) throw new Error("spec.env must be an object");
   s.cases.forEach((c, i) => {
-    if (!c || typeof c.event !== "string" || c.event.trim() === "") throw new Error(`cases[${i}].event is required`);
+    if (!c || typeof c !== "object" || Array.isArray(c)) throw new Error(`cases[${i}] must be an object`);
+    if (typeof c.event !== "string" || c.event.trim() === "") throw new Error(`cases[${i}].event is required`);
     if (!cmdOk(c.command)) throw new Error(`cases[${i}].command must be a non-empty string or array of strings`);
     if (!c.command && !s.command) throw new Error(`cases[${i}] has no command and spec has no default command`);
     posInt(c.timeout, `cases[${i}].timeout`);
-    if (c.expect !== undefined && (typeof c.expect !== "object" || c.expect === null || Array.isArray(c.expect))) throw new Error(`cases[${i}].expect must be an object`);
+    if (c.input !== undefined && !isPlainObj(c.input)) throw new Error(`cases[${i}].input must be an object`);
+    if (c.payload !== undefined && !isPlainObj(c.payload)) throw new Error(`cases[${i}].payload must be an object`);
+    if (c.env !== undefined && !isPlainObj(c.env)) throw new Error(`cases[${i}].env must be an object`);
+    if (c.expect !== undefined && !isPlainObj(c.expect)) throw new Error(`cases[${i}].expect must be an object`);
     if (c.expect) {
       posInt(c.expect.maxDurationMs, `cases[${i}].expect.maxDurationMs`);
       const known = ["decision", "exitCode", "blocked", "stdout", "stderr", "reason", "validJson", "maxDurationMs"];
       for (const k of Object.keys(c.expect)) if (!known.includes(k)) throw new Error(`cases[${i}].expect.${k} is not a known expectation (${known.join(", ")})`);
+      if (c.expect.decision !== undefined && typeof c.expect.decision !== "string") throw new Error(`cases[${i}].expect.decision must be a string`);
+      if (c.expect.exitCode !== undefined && (typeof c.expect.exitCode !== "number" || !Number.isInteger(c.expect.exitCode))) throw new Error(`cases[${i}].expect.exitCode must be an integer`);
+      if (c.expect.blocked !== undefined && typeof c.expect.blocked !== "boolean") throw new Error(`cases[${i}].expect.blocked must be a boolean`);
+      if (c.expect.validJson !== undefined && typeof c.expect.validJson !== "boolean") throw new Error(`cases[${i}].expect.validJson must be a boolean`);
+      for (const k of ["stdout", "stderr", "reason"] as const) {
+        const pat = c.expect[k];
+        if (pat === undefined) continue;
+        if (typeof pat !== "string") throw new Error(`cases[${i}].expect.${k} must be a string`);
+        const m = /^\/(.*)\/([dgimsuvy]*)$/s.exec(pat);
+        if (m) {
+          try { new RegExp(m[1], m[2]); } catch (e) { throw new Error(`cases[${i}].expect.${k} has invalid regex: ${(e as Error).message}`); }
+        }
+      }
     }
   });
 }

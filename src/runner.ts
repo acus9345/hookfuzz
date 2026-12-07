@@ -78,7 +78,7 @@ export function quoteCmdExePath(p: string): string {
   if (p === "") return '""';
   const drive = /^[a-zA-Z]:/.exec(p)?.[0] ?? "";
   const rest = p.slice(drive.length);
-  if (!/[\s()\][%!^"`<>&|;,*?]/.test(rest) && !rest.includes(":")) return p;
+  if (!/[\s()\][%!^"`<>&|;,*?=/]/.test(rest) && !rest.includes(":")) return p;
   if (!p.includes("%")) return `"${p}"`;
   return p.split("%").map((seg) => (seg ? `"${seg}"` : "")).join("^%");
 }
@@ -92,8 +92,12 @@ const isFile = (p: string) => { try { return statSync(p).isFile(); } catch { ret
  */
 function mergeEnv(base: Record<string, string | undefined>, over: Record<string, string | undefined> = {}, win = process.platform === "win32"): Record<string, string | undefined> {
   const out = { ...base };
-  if (win) for (const k of Object.keys(over)) for (const b of Object.keys(out)) if (b !== k && b.toLowerCase() === k.toLowerCase()) delete out[b];
-  return Object.assign(out, over);
+  if (!win) return Object.assign(out, over);
+  for (const k of Object.keys(over)) {
+    for (const b of Object.keys(out)) if (b !== k && b.toLowerCase() === k.toLowerCase()) delete out[b];
+    out[k] = over[k];
+  }
+  return out;
 }
 
 /**
@@ -132,7 +136,7 @@ export function spawnSpec(command: string | string[], opts: Pick<RunOptions, "sh
     // exec form forced through cmd.exe (--shell): .cmd/.bat shims need caret-escaped paths (and
     // double-escaped args), while .exe binaries need quotes around paths with spaces/metachars
     const shim = batch(c0);
-    const exe = shim ? escapeCmdShimPath(isBatch(c0) ? c0.replace(/\//g, "\\") : c0) : quoteCmdExePath(c0);
+    const exe = shim ? escapeCmdShimPath(c0.replace(/\//g, "\\")) : quoteCmdExePath(c0);
     return { file: [exe, ...rest.map((x) => quoteCmdArg(x, shim))].join(" "), args: [], shell: true };
   }
   if (isWin) {
@@ -188,7 +192,7 @@ export function runHook(command: string | string[], payload: Record<string, unkn
     let child: ReturnType<typeof spawn>;
     try {
       child = spawn(file, args, {
-        shell: useShell, cwd: opts.cwd, env: mergeEnv({ ...process.env, CLAUDE_PROJECT_DIR: opts.cwd ?? process.cwd() }, opts.env) as NodeJS.ProcessEnv,
+        shell: useShell, cwd: opts.cwd, env: mergeEnv(mergeEnv(process.env, { CLAUDE_PROJECT_DIR: opts.cwd ?? process.cwd() }), opts.env) as NodeJS.ProcessEnv,
         detached: !isWin, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
       });
     } catch (e) {
@@ -252,7 +256,8 @@ export function interpret(r: Raw): HookResult {
 
 function jsonReason(j: Record<string, unknown>): string | undefined {
   const h = (j.hookSpecificOutput ?? {}) as Record<string, any>;
-  return h.permissionDecisionReason ?? h.decision?.message ?? (j.reason as string) ?? (j.stopReason as string);
+  const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
+  return str(h.permissionDecisionReason) ?? str(h.decision?.message) ?? str(j.reason) ?? str(j.stopReason);
 }
 
 function jsonDecision(event: string, j: Record<string, unknown>): Pick<HookResult, "decision" | "reason" | "blocked"> {

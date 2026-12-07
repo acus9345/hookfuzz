@@ -61,7 +61,10 @@ export function buildPayload(event: string, opts: PayloadOptions = {}): Record<s
       case "Elicitation": case "ElicitationResult": p.mcp_server_name = "example-server"; break;
     }
     if (opts.input) {
-      Object.assign(p, opts.input);
+      for (const [k, v] of Object.entries(opts.input)) {
+        if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
+        p[k] = v;
+      }
       if (event === "UserPromptSubmit" && opts.input.prompt === undefined) p.prompt = "Write a function to parse CSV";
     }
   }
