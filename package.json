@@ -1,6 +1,6 @@
 {
   "name": "hookfuzz",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Test harness, spec runner and fuzzer for Claude Code hooks (any language). Build realistic payloads, assert decisions, fuzz edge cases, scan settings.",
   "type": "module",
   "main": "./dist/index.js",
